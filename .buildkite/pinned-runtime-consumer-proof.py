@@ -49,7 +49,7 @@ def load():
     if os.environ["PINNED_CONSUMER_MODE"] in ("candidate-platforms", "released-platforms"):
         steps = [
             {"key": "runtime-candidate-build", "label": "Build candidate runtime assets",
-             "plugins": [{"mise#a5845c5082d3a4fe36dd77ae74973dfc86fc91a2": {"version": "2026.10.17"}}],
+             "plugins": [{"mise#a5845c5082d3a4fe36dd77ae74973dfc86fc91a2": {"version": "2026.12.0"}}],
              "command": "mise exec -- python3 .buildkite/pinned-runtime-consumer-proof.py publish-candidate",
              "timeout_in_minutes": 20},
             {"key": "runtime-consumer-importer", "label": "Import unchanged mixed-platform jobs",

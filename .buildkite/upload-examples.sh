@@ -109,7 +109,7 @@ steps:
         cache: "/cache/bkcache/mise"
         plugins:
           - mise#a5845c5082d3a4fe36dd77ae74973dfc86fc91a2:
-              version: "2026.10.17"
+              version: "2026.12.0"
         command: |
           set -euo pipefail
           scripts/verify-source-checkout "$commit"
