@@ -50,6 +50,19 @@
   "customManagers": [
     {
       "customType": "regex",
+      "description": "Update the mise executable version in Buildkite pipelines",
+      "managerFilePatterns": [".buildkite/*.yml", ".buildkite/upload-examples.sh", ".buildkite/pinned-runtime-consumer-proof.py"],
+      "matchStrings": [
+        "- mise#[^\\s:]+:[ \\t]*\\r?\\n[ \\t]+version:[ \\t]+\"(?<currentValue>[0-9]+\\.[0-9]+\\.[0-9]+)\"",
+        "- setup-go#[^\\s:]+:[ \\t]*\\r?\\n[ \\t]+mise-version:[ \\t]+\"(?<currentValue>[0-9]+\\.[0-9]+\\.[0-9]+)\"",
+        "\"mise#[^\\s\"]+\":[ \\t]+\\{\"version\":[ \\t]+\"(?<currentValue>[0-9]+\\.[0-9]+\\.[0-9]+)\""
+      ],
+      "depNameTemplate": "jdx/mise",
+      "datasourceTemplate": "github-releases",
+      "extractVersionTemplate": "^v(?<version>.*)$"
+    },
+    {
+      "customType": "regex",
       "managerFilePatterns": ["/^internal\\/cli\\/hosted\\.go$/"],
       "matchStrings": [
         "defaultNobleRunnerImage\\s+=\\s+\"buildkite\\.namespace-images\\.com/agent-base@(?<currentDigest>sha256:[a-f0-9]{64})\""
