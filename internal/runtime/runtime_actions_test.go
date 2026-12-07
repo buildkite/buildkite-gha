@@ -274,7 +274,11 @@ func TestRuntimePublicActionBatch(t *testing.T) {
 				}
 				writeFixtureFile(t, root, "action.yml", meta)
 				for _, phase := range []string{"pre", "main", "post"} {
-					writeFixtureFile(t, root, phase+".js", fmt.Sprintf(`require('node:fs').appendFileSync(%q, %q + (process.env.INPUT_LABEL || '') + '\n')`, orderFile, repo+":"+phase+":"))
+					writeFixtureFile(t, root, phase+".js", fmt.Sprintf(`
+for (const name of ['ACTIONS_RUNTIME_TOKEN', 'ACTIONS_RESULTS_URL']) {
+  if (process.env[name]) throw new Error(name + ' unexpectedly present');
+}
+require('node:fs').appendFileSync(%q, %q + (process.env.INPUT_LABEL || '') + '\n')`, orderFile, repo+":"+phase+":"))
 				}
 				byRepository[repo] = source.Materialized{RepositoryRoot: root, ActionRoot: root, SourceDigest: digestTree(t, root)}
 			}
@@ -297,6 +301,10 @@ done
 			runner := Runner{Actions: materializer, ActionSources: resolver, Git: git}
 			if tc.reject == "" {
 				runner.Node24 = requireNode24(t)
+				runner.Cache = cacheCredentialProviderFunc(func(context.Context) (CacheCredentials, error) {
+					return CacheCredentials{ResultsURL: "https://cache.example", Token: "header.fixture.signature"}, nil
+				})
+				runner.Redactor = &testRedactor{}
 			}
 			result, err := runner.RunJob(t.Context(), job, workspace)
 			if requests.Load() != 1 {

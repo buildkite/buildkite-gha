@@ -68,6 +68,10 @@ func (r *jobRun) prepare(ctx context.Context) (final JobResult, runJobErr error)
 	}
 	runtimePublicAction := job.ActionResolution != ""
 	runtimePublicV2 := job.ActionResolution == plan.RuntimePublicActionsV2
+	if runtimePublicAction {
+		// A pre-resolved checkout lock does not authorize cache access for the job.
+		r.Cache = nil
+	}
 	executionJob := job.ExecutionJob()
 	runnerContext, err := canonicalRunnerContext(goruntime.GOOS, goruntime.GOARCH)
 	if err != nil {
