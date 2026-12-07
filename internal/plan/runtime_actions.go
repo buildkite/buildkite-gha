@@ -28,10 +28,10 @@ func (job Job) validateRuntimePublicActions() error {
 		return fmt.Errorf("%s requires a GitHub.com webhook push", job.ActionResolution)
 	}
 	capabilitiesOK := slices.Equal(job.RequiredCapabilities, []string{"network"}) ||
-		v2 && len(job.Actions) != 0 && slices.Equal(job.RequiredCapabilities, []string{"network", "provider-token-read"})
-	if !*job.RequiresMise || !capabilitiesOK ||
+		v2 && slices.Equal(job.RequiredCapabilities, []string{"network", "provider-token-read"})
+	if !v2 && !*job.RequiresMise || !capabilitiesOK ||
 		len(job.RequiredSecrets) != 0 || len(job.SecretMappings) != 0 || job.GitHubToken != nil || job.IDTokenPermission != "" || job.OIDC != nil {
-		return fmt.Errorf("%s requires managed Node and network, without workflow credentials", job.ActionResolution)
+		return fmt.Errorf("%s has unsupported runtime requirements or credential authority", job.ActionResolution)
 	}
 	if job.Workflow.Remote != nil || job.Workflow.SelfRepository != nil || job.Workflow.RunPath != "" ||
 		len(job.Inputs) != 0 || len(job.DeferredInputs) != 0 || len(job.CallGuards) != 0 || !v2 && len(job.Dependencies) != 0 ||

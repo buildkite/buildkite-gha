@@ -67,6 +67,7 @@ func (r *jobRun) prepare(ctx context.Context) (final JobResult, runJobErr error)
 		return JobResult{}, err
 	}
 	runtimePublicAction := job.ActionResolution != ""
+	runtimePublicV2 := job.ActionResolution == plan.RuntimePublicActionsV2
 	executionJob := job.ExecutionJob()
 	runnerContext, err := canonicalRunnerContext(goruntime.GOOS, goruntime.GOARCH)
 	if err != nil {
@@ -95,30 +96,9 @@ func (r *jobRun) prepare(ctx context.Context) (final JobResult, runJobErr error)
 		jobResult.Conclusion = "skipped"
 		return jobResult, nil
 	}
-	if job.HasCapability("provider-token-read") {
-		usesCheckout, err := validateJobCheckoutAdapters(job)
-		if err != nil {
-			return JobResult{}, fmt.Errorf("provider-token-read checkout preflight: %w", err)
-		}
-		if !usesCheckout {
-			return JobResult{}, fmt.Errorf("provider-token-read capability is restricted to the verified checkout adapter")
-		}
-		if r.RepositoryCredentials != nil {
-			credentials, err := resolveAgentRepositoryCredentialsBeforeWorkflow(r.RepositoryCredentials)
-			if err != nil {
-				return JobResult{}, err
-			}
-			r.RepositoryCredentials = credentials
-		}
-		git, err := resolveHostExecutableBeforeWorkflow(r.Git, "git", "native checkout Git")
-		if err != nil {
+	if !runtimePublicV2 && job.HasCapability("provider-token-read") {
+		if err := r.prepareCheckout(job); err != nil {
 			return JobResult{}, err
-		}
-		r.Git = git
-		if gitLFS, lfsErr := resolveHostExecutableBeforeWorkflow(r.GitLFS, "git-lfs", "native checkout Git LFS"); lfsErr == nil {
-			r.GitLFS = gitLFS
-		} else {
-			r.GitLFS = ""
 		}
 	}
 	if job.HasCapability("provider-token-write") && r.WorkflowToken == nil {
@@ -248,6 +228,11 @@ func (r *jobRun) prepare(ctx context.Context) (final JobResult, runJobErr error)
 		r.job = prepared
 		executionJob = prepared.ExecutionJob()
 	}
+	if runtimePublicV2 && (job.HasCapability("provider-token-read") || slices.ContainsFunc(job.Actions, usesCheckoutAdapter)) {
+		if err := r.prepareCheckout(job); err != nil {
+			return jobResult, err
+		}
+	}
 	if oidcTokenRequired {
 		// Post actions run on a bounded cleanup context after job cancellation.
 		// Keep their ID-token requests alive for the same lifecycle.
@@ -260,7 +245,7 @@ func (r *jobRun) prepare(ctx context.Context) (final JobResult, runJobErr error)
 		defer func() { runJobErr = errors.Join(runJobErr, r.idTokenService.Close(runCtx)) }()
 		defer cancelService()
 	}
-	if r.Mise == "" && r.ResolveMise != nil {
+	if r.Mise == "" && r.ResolveMise != nil && (!runtimePublicV2 || job.NeedsMise()) {
 		r.Mise, err = r.ResolveMise(runCtx)
 		if err != nil {
 			return tolerateJobSetupFailure(runCtx, r.continueOnError, jobResult, err)

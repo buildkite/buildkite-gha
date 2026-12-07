@@ -17,6 +17,7 @@ import (
 	"github.com/buildkite/buildkite-gha/internal/action/metadata"
 	"github.com/buildkite/buildkite-gha/internal/action/source"
 	"github.com/buildkite/buildkite-gha/internal/agentapi"
+	"github.com/buildkite/buildkite-gha/internal/expression"
 	"github.com/buildkite/buildkite-gha/internal/plan"
 	"github.com/buildkite/buildkite-gha/internal/program"
 )
@@ -183,7 +184,7 @@ func (r *jobRun) prepareRuntimePublicAction(ctx context.Context, job plan.Job) (
 			return job, err
 		}
 		repository := ref.Owner + "/" + ref.Repository
-		if _, ok := integration.Lookup(integration.Identity{Source: "github", Repository: strings.ToLower(repository)}); ok {
+		if _, ok := integration.Lookup(integration.Identity{Source: "github", Repository: strings.ToLower(repository)}); version == 1 && ok {
 			return job, fmt.Errorf("runtime public actions do not support resolving native adapters or managed services")
 		}
 		key := [2]string{repository, ref.Ref}
@@ -216,7 +217,9 @@ func (r *jobRun) prepareRuntimePublicAction(ctx context.Context, job plan.Job) (
 			return job, fmt.Errorf("prepare %s@%s: %w", selector.Repository, selector.Ref, err)
 		}
 		job.Actions = append(job.Actions, lock)
-		prepared.Actions[lockID] = action
+		if action != nil {
+			prepared.Actions[lockID] = *action
+		}
 		locks[key] = lockID
 	}
 	for i, step := range prepared.Job.Steps {
@@ -227,6 +230,12 @@ func (r *jobRun) prepareRuntimePublicAction(ctx context.Context, job plan.Job) (
 		invocation := *step.Invocation
 		invocation.Lock = locks[key]
 		prepared.Job.Steps[i].Invocation = &invocation
+		if _, ok := prepared.Actions[invocation.Lock]; !ok {
+			if err := r.validateRuntimePublicAdapter(job, prepared.Job.Steps[i], resolved[key]); err != nil {
+				return job, fmt.Errorf("prepare %s: %w", invocation.Uses.Source, err)
+			}
+			continue
+		}
 		authority, err := program.InventoryActionAuthority(prepared.Actions, invocation.Lock, invocation.With, program.ActionAuthorityOptions{ServerURL: "https://github.com"})
 		if err != nil {
 			return job, err
@@ -237,34 +246,74 @@ func (r *jobRun) prepareRuntimePublicAction(ctx context.Context, job plan.Job) (
 	}
 	job.ActionResolution = ""
 	job.Program = &prepared
+	if version == 2 {
+		needsMise := len(prepared.Actions) != 0
+		job.RequiresMise = &needsMise
+	}
 	slices.SortFunc(job.Actions, func(a, b plan.ActionLock) int { return cmp.Compare(a.ID, b.ID) })
 	return job, job.Validate()
 }
 
-func (r *jobRun) preparePublicActionSource(ctx context.Context, version int, lockID string, resolved source.Resolved) (plan.ActionLock, program.Action, error) {
+func (r *jobRun) preparePublicActionSource(ctx context.Context, version int, lockID string, resolved source.Resolved) (plan.ActionLock, *program.Action, error) {
+	repository := strings.ToLower(resolved.Reference.Owner + "/" + resolved.Reference.Repository)
+	descriptor, _, err := integration.Admit(integration.Identity{Source: "github", Repository: repository}, resolved.Commit)
+	if err != nil {
+		return plan.ActionLock{}, nil, err
+	}
+	if descriptor.Service != "" {
+		return plan.ActionLock{}, nil, fmt.Errorf("runtime public actions do not grant access to the %s service", descriptor.Service)
+	}
 	material, err := r.Actions.Materialize(ctx, resolved)
 	if err != nil {
-		return plan.ActionLock{}, program.Action{}, fmt.Errorf("materialize action source: %w", err)
+		return plan.ActionLock{}, nil, fmt.Errorf("materialize action source: %w", err)
 	}
 	defer material.Release()
+	lock := plan.ActionLock{ID: lockID, Source: "github", Repository: repository, Commit: resolved.Commit, RequestedRef: resolved.Commit, SourceDigest: material.SourceDigest}
+	if descriptor.Adapter != "" {
+		return lock, nil, nil // The admitted native adapter replaces upstream execution.
+	}
 	m, err := metadata.Load(material.RepositoryRoot, "")
 	if err != nil {
-		return plan.ActionLock{}, program.Action{}, fmt.Errorf("load action metadata: %w", err)
+		return plan.ActionLock{}, nil, fmt.Errorf("load action metadata: %w", err)
 	}
 	if version == 1 && (m.Runs.Using != string(metadata.RuntimeNode24) || m.Runs.Pre != "" || m.Runs.PreIf != "" || m.Runs.Post != "" || m.Runs.PostIf != "") {
-		return plan.ActionLock{}, program.Action{}, fmt.Errorf("runtime-public-v1 requires a Node 24 action with main only")
+		return plan.ActionLock{}, nil, fmt.Errorf("runtime-public-v1 requires a Node 24 action with main only")
 	}
 	runtime, err := m.Runtime()
 	if err != nil {
-		return plan.ActionLock{}, program.Action{}, err
+		return plan.ActionLock{}, nil, err
 	}
 	if _, ok := actionNodeMajor(runtime); !ok {
-		return plan.ActionLock{}, program.Action{}, fmt.Errorf("runtime public actions require JavaScript metadata, got %q", runtime)
+		return plan.ActionLock{}, nil, fmt.Errorf("runtime public actions require JavaScript metadata, got %q", runtime)
 	}
 	if err := m.ValidateEntrypoints(runtime); err != nil {
-		return plan.ActionLock{}, program.Action{}, err
+		return plan.ActionLock{}, nil, err
 	}
+	action := program.ActionFromMetadata(m, string(runtime), nil)
+	return lock, &action, nil
+}
+
+func (r *jobRun) validateRuntimePublicAdapter(job plan.Job, step program.Step, resolved source.Resolved) error {
 	repository := strings.ToLower(resolved.Reference.Owner + "/" + resolved.Reference.Repository)
-	return plan.ActionLock{ID: lockID, Source: "github", Repository: repository, Commit: resolved.Commit, RequestedRef: resolved.Commit, SourceDigest: material.SourceDigest},
-		program.ActionFromMetadata(m, string(runtime), nil), nil
+	descriptor, _ := integration.Lookup(integration.Identity{Source: "github", Repository: repository})
+	inputs, err := evaluatePlanStepWith(step, expression.Context{}) // v2 requires literal inputs.
+	if err != nil {
+		return err
+	}
+	switch descriptor.Adapter {
+	case integration.AdapterCheckoutExactEventSHA:
+		return integration.ValidateCheckoutInputs(resolved.Commit, inputs, job.Event.Repository, plan.EventServerURL(job.Event.Provider, job.Event.ServerURL))
+	case integration.AdapterUploadArtifactBuildkite:
+		if r.Artifacts == nil {
+			return fmt.Errorf("upload-artifact requires the Buildkite artifact service")
+		}
+		return integration.ValidateEvaluatedUploadArtifactInputs(resolved.Commit, inputs)
+	case integration.AdapterDownloadArtifactBuildkite:
+		if r.Artifacts == nil || len(job.NeedSources) == 0 {
+			return fmt.Errorf("download-artifact requires the Buildkite artifact service and verified direct needs")
+		}
+		return integration.ValidateDownloadArtifactRuntimeInputs(resolved.Commit, inputs)
+	default:
+		return fmt.Errorf("unsupported native action adapter %q", descriptor.Adapter)
+	}
 }

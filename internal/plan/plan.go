@@ -426,7 +426,8 @@ type Job struct {
 	Outputs                 map[string]string `json:"-"`
 	Actions                 []ActionLock      `json:"actions,omitempty"`
 	ActionResolution        string            `json:"action_resolution,omitempty"`
-	// RequiresMise is the compiler's explicit action-runtime decision.
+	// RequiresMise is the compiler's action-runtime decision. The v2 source
+	// reader computes it after discovering which actions need JavaScript.
 	RequiresMise       *bool                       `json:"requires_mise,omitempty"`
 	Container          *Container                  `json:"-"`
 	Services           map[string]ServiceContainer `json:"-"`
@@ -687,7 +688,7 @@ func (job Job) Validate() error {
 	if job.Runtime != nil && !digestPattern.MatchString(job.Runtime.DistributionDigest) {
 		return fmt.Errorf("job plan runtime distribution digest is required when runtime is present")
 	}
-	if job.RequiresMise != nil && !*job.RequiresMise {
+	if job.RequiresMise != nil && !*job.RequiresMise && job.ActionResolution != RuntimePublicActionsV2 {
 		for _, step := range executionJob.Steps {
 			if step.Invocation != nil && step.Invocation.Lock == "" {
 				return fmt.Errorf("job plan requires_mise may be false only when every action has an immutable selector")

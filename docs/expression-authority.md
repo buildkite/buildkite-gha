@@ -308,9 +308,10 @@ values instead of action locks and programs. The runtime resolves and
 materializes the sources before workflow steps and lowers their metadata with
 the same program code as the compiler. It checks discovered authority for each
 invocation against the existing envelope, even when invocations share a source.
-The prepared locks and programs exist only in memory. A v2 job can also use the
-existing separately locked native checkout adapter; this does not give public
-actions access to its provider credentials.
+The prepared locks and programs exist only in memory. The v2 reader selects
+native overrides from the authorized source, not from extra plan metadata.
+That decision does not give public actions access to checkout credentials or
+the cache service.
 See the [source contract](compatibility-contract.md#runtime-resolved-public-actions).
 
 ### Composite tokens

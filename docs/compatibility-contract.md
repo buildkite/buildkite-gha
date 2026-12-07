@@ -136,10 +136,19 @@ root/full-SHA selectors in one job-scoped request (8 KiB maximum request,
 of response order and rejects missing, extra, or repeated entries before
 downloading. Repeated step invocations share a source, not inputs or lifecycle.
 Version 2 retains the same archive and authority checks. It supports static
-prerequisites, the separately locked first-step native checkout adapter, and
-Node 16, 20, and 24 metadata with pre and post hooks. As with pre-resolved
-actions, Node 20 metadata runs on Node 24. It does not resolve composite or
-Docker actions, mutable refs, subpaths, or private action sources.
+prerequisites and Node 16, 20, and 24 metadata with pre and post hooks. Node 20
+metadata runs on Node 24, as it does for pre-resolved actions. The reader
+selects supported native adapters after resolution, including checkout-only
+jobs, and derives whether it needs the managed JavaScript runtime instead of
+using the plan's `requires_mise` hint. It also accepts an existing separately
+locked first-step checkout.
+
+Source authorization does not grant checkout credentials or a cache service.
+Without separate repository credential authority, checkout is anonymous.
+Native artifact adapters retain their release, input, and job-scoped artifact
+checks, including verified direct needs for downloads. The reader does not
+resolve composite or Docker actions, mutable refs, subpaths, or private action
+sources.
 
 The [pinned GitHub runner](https://github.com/actions/runner/blob/7e211dc69c347b78fc398e630e74facb11a13235/src/Runner.Worker/ActionManager.cs#L1024-L1073)
 supports job-scoped source resolution and

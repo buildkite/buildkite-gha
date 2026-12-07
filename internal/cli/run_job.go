@@ -288,7 +288,7 @@ func runJobContext(ctx context.Context, args []string, stdout, stderr io.Writer,
 		return 1
 	}
 	var privateRuntime string
-	if job.NeedsMise() {
+	if job.NeedsMise() || job.ActionResolution == plan.RuntimePublicActionsV2 {
 		runner.ResolveMise = func(ctx context.Context) (string, error) {
 			var err error
 			privateRuntime, err = os.MkdirTemp("", "buildkite-gha-runtime-")

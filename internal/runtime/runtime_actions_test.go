@@ -316,3 +316,91 @@ done
 		})
 	}
 }
+
+func TestRuntimePublicActionIntegration(t *testing.T) {
+	const checkout = "actions/checkout@" + integration.CheckoutV7Commit
+	const setup = "actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff"
+	for _, tc := range []struct {
+		name, uses, reject string
+		with               map[string]string
+		providerRead       bool
+	}{
+		{name: "checkout only", uses: checkout},
+		{name: "checkout token not authorized", uses: checkout, with: map[string]string{"token": "fixture-not-a-credential"}, reject: `explicit input "token" value is unsupported`},
+		{name: "setup token default not authorized", uses: setup, reject: "outside the admitted job envelope"},
+		{name: "repository credentials are checkout only", uses: setup, with: map[string]string{"token": ""}, providerRead: true, reject: "restricted to the verified checkout adapter"},
+		{name: "cache service not authorized", uses: "actions/cache@" + integration.CacheCommit, reject: "do not grant access to the cache service"},
+		{name: "withdrawn cache release", uses: "actions/cache@58c1e461ab4154b5b12d40cb0e84792b845ab8ba", reject: "does not admit resolved commit"},
+		{name: "artifact service unavailable", uses: "actions/upload-artifact@" + integration.UploadArtifactV7Commit, reject: "requires the Buildkite artifact service"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			workspace := t.TempDir()
+			writeFixtureFile(t, workspace, "workflow.yml", "name: fixture\n")
+			steps := []runtimeTestStep{{ID: "action", Kind: "uses", Uses: tc.uses, With: tc.with}}
+			if tc.reject != "" {
+				steps = append([]runtimeTestStep{{ID: "before", Kind: "run", Command: "touch ran"}}, steps...)
+			}
+			job := runtimePlan(t, workspace, "workflow.yml", steps)
+			if err := os.Remove(workspace + "/workflow.yml"); err != nil {
+				t.Fatal(err)
+			}
+			job.ActionResolution = plan.RuntimePublicActionsV2
+			job.Event.PayloadSource, job.Event.Repository, job.Event.SHA, job.Event.Ref = "buildkite-webhook", "example/workflows", strings.Repeat("c", 40), "refs/heads/main"
+			job.RequiredCapabilities = []string{"network"}
+			if tc.providerRead {
+				job.RequiredCapabilities = append(job.RequiredCapabilities, "provider-token-read")
+			}
+			basesMiseOnMetadata := false
+			job.RequiresMise = &basesMiseOnMetadata
+			repo, commit, _ := strings.Cut(tc.uses, "@")
+			var calls atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				calls.Add(1)
+				var body actionSourceRequest
+				if err := json.NewDecoder(req.Body).Decode(&body); err != nil || body.Version != 2 || len(body.Selectors) != 1 || body.Selectors[0].Repository != repo || body.Selectors[0].Ref != commit {
+					t.Errorf("unexpected request: %#v (%v)", body, err)
+				}
+				_, _ = fmt.Fprintf(w, `{"version":2,"sources":[{"selector":{"repository":%q,"ref":%q,"path":""},"repository":%q,"repository_id":2,"owner_id":1,"commit":%q,"download":{"format":"tar.gz","url":%q}}]}`, repo, commit, repo, commit, "https://codeload.github.com/"+repo+"/tar.gz/"+commit)
+			}))
+			defer server.Close()
+			resolver, err := NewAgentActionSources(agentapi.Config{Endpoint: server.URL, JobID: testCacheJobID, JobToken: "job-token"}, "fixture-digest")
+			if err != nil {
+				t.Fatal(err)
+			}
+			root := t.TempDir()
+			writeFixtureFile(t, root, "action.yml", "name: fixture\ninputs:\n  token:\n    default: ${{ github.token }}\nruns:\n  using: node20\n  main: main.js\n")
+			writeFixtureFile(t, root, "main.js", "throw new Error('the native adapter must not run JavaScript')\n")
+			git := t.TempDir() + "/git"
+			if err := os.WriteFile(git, []byte(`#!/bin/sh
+set -eu
+for arg in "$@"; do
+  case "$arg" in
+    init) mkdir -p .git; exit 0 ;;
+    checkout) printf '%s\n' '`+job.Event.SHA+`' > .git/HEAD; exit 0 ;;
+  esac
+done
+`), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			runner := Runner{Git: git, ActionSources: resolver,
+				Actions:     &fakeActionMaterializer{result: source.Materialized{RepositoryRoot: root, ActionRoot: root, SourceDigest: digestTree(t, root)}},
+				ResolveMise: func(context.Context) (string, error) { return "", fmt.Errorf("must not initialize Mise") },
+			}
+			result, err := runner.RunJob(t.Context(), job, workspace)
+			if calls.Load() != 1 {
+				t.Fatalf("resolver calls = %d, error = %v", calls.Load(), err)
+			}
+			if tc.reject != "" {
+				_, markerErr := os.Stat(workspace + "/ran")
+				if err == nil || !strings.Contains(err.Error(), tc.reject) || result.Conclusion != "failure" || !os.IsNotExist(markerErr) {
+					t.Fatalf("want pre-execution denial %q, got %s (%v), marker = %v", tc.reject, result.Conclusion, err, markerErr)
+				}
+				return
+			}
+			head, readErr := os.ReadFile(workspace + "/.git/HEAD")
+			if err != nil || result.Conclusion != "success" || readErr != nil || strings.TrimSpace(string(head)) != job.Event.SHA {
+				t.Fatalf("want native checkout, got %s (%v), HEAD = %q (%v)", result.Conclusion, err, head, readErr)
+			}
+		})
+	}
+}
