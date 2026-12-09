@@ -2,7 +2,6 @@
 """Exercise the release entry point with real Git and offline service fixtures."""
 
 from contextlib import redirect_stdout
-import base64
 import io
 import json
 import os
@@ -49,13 +48,6 @@ class ReleaseLauncherTest(unittest.TestCase):
 
 
 class ReleaseTest(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        cls.private_key = subprocess.check_output(
-            ["openssl", "genrsa", "2048"], stderr=subprocess.DEVNULL).decode()
-        cls.public_key = subprocess.check_output(
-            ["openssl", "rsa", "-pubout"], input=cls.private_key, text=True, stderr=subprocess.DEVNULL)
-
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
@@ -87,8 +79,7 @@ class ReleaseTest(unittest.TestCase):
         self.env = {
             "BUILDKITE_ORGANIZATION_SLUG": "example", "BUILDKITE_PIPELINE_SLUG": "releases",
             "RELEASE_PIPELINE": "example/releases",
-            "RELEASE_APP_ID": "123", "RELEASE_APP_INSTALLATION_ID": "456",
-            "RELEASE_APP_PRIVATE_KEY_SECRET": "test-app-key",
+            "RELEASE_EXCHANGE_FUNCTION_ARN": "arn:aws:lambda:us-west-2:000000000000:function:example:live",
             "RELEASE_SLACK_CHANNEL": "example#releases",
             "BUILDKITE_BRANCH": "main", "BUILDKITE_COMMIT": self.commit,
             "BUILDKITE_PULL_REQUEST": "false", "BUILDKITE_AGENT_ENDPOINT": "https://agent.test/v3",
@@ -106,6 +97,9 @@ class ReleaseTest(unittest.TestCase):
         self.writes = []
         self.comments = {12: [], 13: []}
         self.notifications = []
+        self.exchange_metadata = {"StatusCode": 200}
+        self.exchange_response = {"token": "github-test", "expires_at": "2026-02-26T16:00:00Z"}
+        self.fail_redaction = False
         self.token_active = False
         self.token_redacted = False
         self.main = runpy.run_path(str(self.checkout / "scripts/release-pipeline"))["main"]
@@ -117,30 +111,33 @@ class ReleaseTest(unittest.TestCase):
         if args[0] == "buildkite-agent":
             if args[1] == "annotate":
                 return ""
-            self.assertEqual(args[1:3], ("secret", "get"))
-            return {"test-app-key": self.private_key}[args[3]]
+            self.assertEqual(args[1:], ("oidc", "request-token", "--audience", "exchange",
+                                        "--claim", "organization_id", "--claim", "pipeline_id"))
+            self.assertEqual(kwargs["stderr"], subprocess.DEVNULL)
+            return "oidc-test\n"
+        if args[0] == "aws":
+            self.assertEqual(args[1:3], ("lambda", "invoke"))
+            self.assertEqual(args[args.index("--function-name") + 1], self.env["RELEASE_EXCHANGE_FUNCTION_ARN"])
+            self.assertEqual(args[args.index("--region") + 1], "us-west-2")
+            self.assertEqual(kwargs["stderr"], subprocess.DEVNULL)
+            payload = args[args.index("--payload") + 1]
+            self.assertTrue(payload.startswith("fileb://"))
+            self.assertEqual(json.loads(Path(payload.removeprefix("fileb://")).read_text()),
+                             {"token": "oidc-test", "github_organization": "buildkite"})
+            Path(args[-1]).write_text(json.dumps(self.exchange_response))
+            self.token_active = self.exchange_response.get("token") == "github-test"
+            self.token_redacted = False
+            return json.dumps(self.exchange_metadata)
+        self.assertEqual(args[0], "git")
         return self.real_output(args, **kwargs)
 
     def http(self, req, **kwargs):
         url = req.full_url
         body = json.loads(req.data) if req.data else None
-        if url == "https://api.github.com/app/installations/456/access_tokens":
-            header, claims, signature = req.get_header("Authorization").removeprefix("Bearer ").split(".")
-            self.assertEqual(json.loads(base64.urlsafe_b64decode(header + "=="))["alg"], "RS256")
-            self.assertEqual(json.loads(base64.urlsafe_b64decode(claims + "=="))["iss"], "123")
-            public = self.root / "app.pub"
-            public.write_text(self.public_key)
-            signed = self.root / "signature"
-            signed.write_bytes(base64.urlsafe_b64decode(signature + "=="))
-            self.real_run(["openssl", "dgst", "-sha256", "-verify", str(public), "-signature", str(signed)],
-                          input=f"{header}.{claims}".encode(), check=True, stdout=subprocess.DEVNULL)
-            self.assertEqual(body, {"repositories": ["buildkite-gha"], "permissions": {
-                "contents": "write", "pull_requests": "write"}})
-            self.token_active = True
-            return io.BytesIO(b'{"token":"github-test"}')
         if url == "https://api.github.com/installation/token":
             self.assertEqual(req.get_method(), "DELETE")
             self.assertEqual(req.get_header("Authorization"), "Bearer github-test")
+            self.assertTrue(self.token_active)
             self.token_active = False
             return io.BytesIO(b"")
         if url == "https://agent.test/v3/ai/anthropic/v1/messages":
@@ -202,6 +199,8 @@ class ReleaseTest(unittest.TestCase):
     def publish(self, args, **kwargs):
         if args == ["buildkite-agent", "redactor", "add"]:
             self.assertEqual(kwargs["input"], "github-test")
+            if self.fail_redaction:
+                raise subprocess.CalledProcessError(1, args)
             self.token_redacted = True
             return subprocess.CompletedProcess(args, 0)
         if args[:3] == ["buildkite-agent", "pipeline", "upload"]:
@@ -234,9 +233,8 @@ class ReleaseTest(unittest.TestCase):
         finally:
             os.chdir(cwd)
             self.assertFalse(self.token_active, "installation token was not revoked")
-        self.assertNotIn("github-test", log.getvalue())
-        self.assertNotIn(self.private_key, log.getvalue())
-        self.assertNotIn("job-token", log.getvalue())
+            for token in ("github-test", "oidc-test", "job-token"):
+                self.assertNotIn(token, log.getvalue())
         return log.getvalue()
 
     def test_minor_release_and_repeat(self):
@@ -357,8 +355,7 @@ class ReleaseTest(unittest.TestCase):
         self.assertEqual(self.writes, [])
 
     def test_missing_deployment_configuration_never_publishes(self):
-        for name in ("RELEASE_PIPELINE", "RELEASE_APP_ID", "RELEASE_APP_INSTALLATION_ID",
-                     "RELEASE_APP_PRIVATE_KEY_SECRET",
+        for name in ("RELEASE_PIPELINE", "RELEASE_EXCHANGE_FUNCTION_ARN",
                      "RELEASE_SLACK_CHANNEL", "RELEASE_MODEL"):
             with self.subTest(name=name), patch.dict(self.env, {name: ""}):
                 with self.assertRaisesRegex(RuntimeError, f"{name} is required"):
@@ -367,10 +364,34 @@ class ReleaseTest(unittest.TestCase):
         self.assertEqual(self.writes, [])
         self.assertEqual(self.notifications, [])
 
+    def test_exchange_failure_never_publishes_or_exposes_response(self):
+        for metadata, response, message in (
+                ({"StatusCode": 200, "FunctionError": "Unhandled"}, {"errorMessage": "oidc-test"},
+                 "Exchange Lambda did not complete successfully"),
+                ({"StatusCode": 200}, {"error": {"code": "constraint_mismatch", "message": "oidc-test"}},
+                 "Exchange rejected the token request"),
+                ({"StatusCode": 200}, {"expires_at": "2026-02-26T16:00:00Z"},
+                 "Exchange did not return an installation token")):
+            with self.subTest(message=message):
+                self.exchange_metadata = metadata
+                self.exchange_response = response
+                with self.assertRaisesRegex(RuntimeError, message) as context:
+                    self.release()
+                self.assertNotIn("oidc-test", str(context.exception))
+        self.assertEqual(self.provider_calls, 0)
+        self.assertEqual(self.writes, [])
+
+    def test_failed_redaction_revokes_unused_token(self):
+        self.fail_redaction = True
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.release()
+        self.assertEqual(self.provider_calls, 0)
+        self.assertEqual(self.writes, [])
+
     def test_conflicting_release_and_api_failure_are_not_absence(self):
         self.releases["v0.10.0"] = {"tag_name": "v0.10.0", "draft": True}
         with self.assertRaisesRegex(RuntimeError, "already exists"):
-            self.release()
+            self.release("--dry-run")
         del self.releases["v0.10.0"]
         self.api_failure = 403
         with self.assertRaisesRegex(RuntimeError, "HTTP 403: Resource not accessible by integration"):

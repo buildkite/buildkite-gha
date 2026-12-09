@@ -13,11 +13,16 @@ steps:
       automatic: false
     agents:
       queue: "${RELEASE_QUEUE}"
+    env:
+      RELEASE_EXCHANGE_FUNCTION_ARN: "${RELEASE_EXCHANGE_FUNCTION_ARN?}"
     plugins:
       - setup-go#v0.1.1:
           mise-version: "2026.10.17"
       - mise#a5845c5082d3a4fe36dd77ae74973dfc86fc91a2:
           version: "2026.10.17"
+      # v1.8.2
+      - aws-assume-role-with-web-identity#371145d90c143a32d27ce7c8f77c552be0ca7a65:
+          role-arn: "${RELEASE_EXCHANGE_ROLE_ARN?}"
     command: |
       case "$${RELEASE_DRY_RUN:-0}" in
         0) python3 scripts/release-pipeline ;;
