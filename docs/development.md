@@ -792,26 +792,29 @@ pipeline's bootstrap job with these variables:
 | `RELEASE_PIPELINE` | Release pipeline in `organization/pipeline` form; also required by the local launcher |
 | `RELEASE_QUEUE` | Linux amd64 agent queue |
 | `RELEASE_MODEL` | Model identifier available through the Anthropic provider |
-| `RELEASE_APP_ID`, `RELEASE_APP_INSTALLATION_ID` | GitHub App and repository installation identifiers |
-| `RELEASE_APP_PRIVATE_KEY_SECRET` | Buildkite Secret name holding the App private key |
+| `RELEASE_EXCHANGE_ROLE_ARN` | AWS role the release job assumes through Buildkite OIDC |
+| `RELEASE_EXCHANGE_FUNCTION_ARN` | Full Lambda ARN for GitHub token Exchange |
 | `RELEASE_SLACK_CHANNEL` | Destination supported by the configured Buildkite Slack integration |
 
 In the main CI bootstrap, set `RELEASE_PIPELINE_SLUG` to the release pipeline slug to
 enable the automatic handoff. It defaults to publication; set `RELEASE_DRY_RUN=1`
 in that private configuration while validating the handoff. CI does not need
-the release pipeline's GitHub App credential, model settings, or Slack destination.
+the release pipeline's Exchange configuration, model settings, or Slack destination.
 
-The pipeline requires Python 3, OpenSSL, Git, and the Buildkite agent; mise
+The release queue requires Python 3, Git, AWS CLI v2, `jq`, and the Buildkite agent; mise
 supplies Go and GoReleaser. Permit main CI to trigger release, not the reverse. Restrict release
 execution to main, disable its direct webhook/PR/fork/tag triggers, and disable
 its commit-status publishing so release results do not replace CI results.
 Required tests must be enforced by CI or branch protection, not release jobs.
 
-Limit the GitHub App installation to this repository, with Contents and Pull
-requests write access. Installation
-tokens are repository-scoped, registered for log redaction, and revoked on exit.
-Store credential values only in secret storage. Restrict secret access and
-pipeline editing to trusted release jobs and maintainers; script guards alone
+Before enabling the integration, configure the AWS role to trust only main jobs
+in the release step and to invoke only the configured Lambda. Configure the
+[Exchange policy](https://github.com/buildkite/exchange#configuration) for the
+release pipeline's immutable organization and pipeline IDs, with Contents and
+Pull requests write access limited to this repository. Dry runs also need
+Contents write access to see existing drafts. The job registers each short-lived
+installation token for log redaction and revokes it when the script exits.
+Keep pipeline editing restricted to trusted maintainers; script guards alone
 do not isolate credentials.
 
 Before enabling publication, run an automatic dry run and verify the handoff, proposal,
