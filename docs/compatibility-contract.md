@@ -101,6 +101,37 @@ artifact delivery; build-environment fallback and continuations retain their
 existing semantics. Namespace setup comes from the worker's `NSC_INSTANCE_ID`,
 not runner routing. Hosted tool-cache setup is explicit user intent.
 
+### Runtime-resolved public actions
+
+The optional `action_sources` array in `job-plan-v2` carries 1–32
+`{repository, ref, path, commit}` pins from the importer. A pin must name a
+repository root (`path: ""`) and a full lowercase commit SHA. The reader matches
+each distinct invocation to exactly one pin, ignoring repository case and
+preserving ref case. Repeated invocations share a pin and keep separate inputs
+and lifecycle. Missing, unused, duplicate, or mixed pre-resolved sources fail
+before acquisition. Plans without pins retain their existing execution path.
+
+The runtime uses only the pinned commit to construct the GitHub codeload
+`tar.gz` URL. It does not resolve a tag again, call an Agent resolver, follow
+redirects, or use download credentials. The local tree digest checks the
+materialized source; it is not an independent upstream attestation.
+
+This path requires a GitHub.com webhook push, Linux amd64, literal workflow
+fields, Bash, and only the `network` capability. It supports static
+prerequisites and prepares JavaScript metadata or a supported native adapter
+before running workflow steps. It derives whether the job needs Mise from the
+prepared actions, so checkout-only jobs skip Mise. Checkout is anonymous;
+pins do not grant credentials or cache access. Native artifact adapters retain
+their input and job-scoped checks, including verified direct needs for
+downloads. Composite, Docker, subpath, and private action sources are outside
+this path. Preparation leaves the original plan digest and result identity intact.
+
+The [pinned GitHub runner](https://github.com/actions/runner/blob/7e211dc69c347b78fc398e630e74facb11a13235/src/Runner.Worker/ActionManager.cs#L1024-L1073)
+supports job-scoped source resolution and
+[runtime metadata discovery](https://github.com/actions/runner/blob/7e211dc69c347b78fc398e630e74facb11a13235/src/Runner.Worker/ActionManager.cs#L230-L351).
+The [runtime regression](../internal/runtime/runtime_actions_test.go) covers
+the Buildkite reader contract, not production availability.
+
 ### Missing host PowerShell
 
 Named host `pwsh` shells use an executable from the effective step PATH when

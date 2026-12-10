@@ -145,6 +145,30 @@ func usesCheckoutAdapter(lock plan.ActionLock) bool {
 	return descriptor.Adapter == actionintegration.AdapterCheckoutExactEventSHA
 }
 
+func (r *jobRun) prepareCheckout(job plan.Job) error {
+	usesCheckout, err := validateJobCheckoutAdapters(job)
+	if err != nil {
+		return fmt.Errorf("provider-token-read checkout preflight: %w", err)
+	}
+	if !usesCheckout {
+		return fmt.Errorf("provider-token-read capability is restricted to the verified checkout adapter")
+	}
+	if job.HasCapability("provider-token-read") && r.RepositoryCredentials != nil {
+		credentials, err := resolveAgentRepositoryCredentialsBeforeWorkflow(r.RepositoryCredentials)
+		if err != nil {
+			return err
+		}
+		r.RepositoryCredentials = credentials
+	}
+	git, err := resolveHostExecutableBeforeWorkflow(r.Git, "git", "native checkout Git")
+	if err != nil {
+		return err
+	}
+	r.Git = git
+	r.GitLFS, _ = resolveHostExecutableBeforeWorkflow(r.GitLFS, "git-lfs", "native checkout Git LFS")
+	return nil
+}
+
 func validateJobCheckoutAdapters(job plan.Job) (bool, error) {
 	locks := make(map[string]plan.ActionLock, len(job.Actions))
 	for _, lock := range job.Actions {
