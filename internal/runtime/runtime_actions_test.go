@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -82,6 +83,32 @@ require('node:fs').appendFileSync(%q, %q + (process.env.INPUT_LABEL || '') + '\n
 	}
 	if after, err := plan.Encode(job); err != nil || !bytes.Equal(encoded, after) {
 		t.Fatalf("runtime preparation changed the original plan: %v", err)
+	}
+}
+
+func TestRuntimePublicActionPreparationTimeoutIsCancelled(t *testing.T) {
+	workspace := t.TempDir()
+	job := publicActionPlan(t, workspace, []runtimeTestStep{
+		{ID: "before", Kind: "run", Command: "touch ran"},
+		{ID: "action", Kind: "uses", Uses: "example/action@v1"},
+	}, []plan.ActionSource{{Repository: "example/action", Ref: "v1", Path: new(string), Commit: strings.Repeat("a", 40)}})
+	job.Program.Job.TimeoutMinutes = 0.001
+	if err := job.ProjectProgram(); err != nil {
+		t.Fatal(err)
+	}
+	runner := Runner{Actions: &fakeActionMaterializer{materialize: func(ctx context.Context, _ source.Resolved) (source.Materialized, error) {
+		if _, ok := ctx.Deadline(); !ok {
+			t.Fatal("action preparation must use the job deadline")
+		}
+		<-ctx.Done()
+		return source.Materialized{}, ctx.Err()
+	}}}
+	result, err := runner.RunJob(t.Context(), job, workspace)
+	if !errors.Is(err, context.DeadlineExceeded) || result.Conclusion != "cancelled" {
+		t.Fatalf("want cancelled preparation, got %s (%v)", result.Conclusion, err)
+	}
+	if _, err := os.Stat(workspace + "/ran"); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("workflow steps must not run after preparation timeout, marker stat: %v", err)
 	}
 }
 

@@ -225,7 +225,7 @@ func (r *jobRun) prepare(ctx context.Context) (final JobResult, runJobErr error)
 	if runtimePublicAction {
 		prepared, err := r.prepareRuntimePublicActions(runCtx, job)
 		if err != nil {
-			return jobResult, fmt.Errorf("prepare runtime-resolved action: %w", err)
+			return tolerateJobSetupFailure(runCtx, false, jobResult, fmt.Errorf("prepare runtime-resolved action: %w", err))
 		}
 		job = prepared
 		r.job = prepared
@@ -233,7 +233,7 @@ func (r *jobRun) prepare(ctx context.Context) (final JobResult, runJobErr error)
 	}
 	if runtimePublicAction && slices.ContainsFunc(job.Actions, usesCheckoutAdapter) {
 		if err := r.prepareCheckout(job); err != nil {
-			return jobResult, err
+			return tolerateJobSetupFailure(runCtx, false, jobResult, err)
 		}
 	}
 	if oidcTokenRequired {
@@ -264,7 +264,7 @@ func (r *jobRun) prepare(ctx context.Context) (final JobResult, runJobErr error)
 		for _, major := range []int{16, 24} {
 			if requiredNode[major] {
 				if _, err := r.discoverNode(runCtx, major, r.explicitNode(major)); err != nil {
-					return jobResult, fmt.Errorf("prepare runtime-resolved Node %d action: %w", major, err)
+					return tolerateJobSetupFailure(runCtx, false, jobResult, fmt.Errorf("prepare runtime-resolved Node %d action: %w", major, err))
 				}
 			}
 		}
