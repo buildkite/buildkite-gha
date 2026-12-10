@@ -66,10 +66,9 @@ func (r *jobRun) prepare(ctx context.Context) (final JobResult, runJobErr error)
 	if err := ValidateHost(job, goruntime.GOOS, goruntime.GOARCH); err != nil {
 		return JobResult{}, err
 	}
-	runtimePublicAction := job.ActionResolution != ""
-	runtimePublicV2 := job.ActionResolution == plan.RuntimePublicActionsV2
+	runtimePublicAction := job.ActionSources != nil
 	if runtimePublicAction {
-		// A pre-resolved checkout lock does not authorize cache access for the job.
+		// Action pins do not authorize cache access.
 		r.Cache = nil
 	}
 	executionJob := job.ExecutionJob()
@@ -100,7 +99,7 @@ func (r *jobRun) prepare(ctx context.Context) (final JobResult, runJobErr error)
 		jobResult.Conclusion = "skipped"
 		return jobResult, nil
 	}
-	if !runtimePublicV2 && job.HasCapability("provider-token-read") {
+	if job.HasCapability("provider-token-read") {
 		if err := r.prepareCheckout(job); err != nil {
 			return JobResult{}, err
 		}
@@ -224,7 +223,7 @@ func (r *jobRun) prepare(ctx context.Context) (final JobResult, runJobErr error)
 	}
 	defer cancelJob()
 	if runtimePublicAction {
-		prepared, err := r.prepareRuntimePublicAction(runCtx, job)
+		prepared, err := r.prepareRuntimePublicActions(runCtx, job)
 		if err != nil {
 			return jobResult, fmt.Errorf("prepare runtime-resolved action: %w", err)
 		}
@@ -232,7 +231,7 @@ func (r *jobRun) prepare(ctx context.Context) (final JobResult, runJobErr error)
 		r.job = prepared
 		executionJob = prepared.ExecutionJob()
 	}
-	if runtimePublicV2 && (job.HasCapability("provider-token-read") || slices.ContainsFunc(job.Actions, usesCheckoutAdapter)) {
+	if runtimePublicAction && slices.ContainsFunc(job.Actions, usesCheckoutAdapter) {
 		if err := r.prepareCheckout(job); err != nil {
 			return jobResult, err
 		}
@@ -249,7 +248,7 @@ func (r *jobRun) prepare(ctx context.Context) (final JobResult, runJobErr error)
 		defer func() { runJobErr = errors.Join(runJobErr, r.idTokenService.Close(runCtx)) }()
 		defer cancelService()
 	}
-	if r.Mise == "" && r.ResolveMise != nil && (!runtimePublicV2 || job.NeedsMise()) {
+	if r.Mise == "" && r.ResolveMise != nil && (!runtimePublicAction || job.NeedsMise()) {
 		r.Mise, err = r.ResolveMise(runCtx)
 		if err != nil {
 			return tolerateJobSetupFailure(runCtx, r.continueOnError, jobResult, err)
@@ -1615,7 +1614,7 @@ func ValidateHost(job plan.Job, goos, goarch string) error {
 	if _, err := canonicalRunnerContext(goos, goarch); err != nil {
 		return err
 	}
-	if job.ActionResolution != "" && (goos != "linux" || goarch != "amd64") {
+	if job.ActionSources != nil && (goos != "linux" || goarch != "amd64") {
 		return errUnsupportedf("runtime public actions require Linux amd64")
 	}
 	if goos != "linux" {

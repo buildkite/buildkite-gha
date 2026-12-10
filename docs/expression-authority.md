@@ -304,14 +304,12 @@ verification.
 ### Runtime-resolved public actions
 
 Runtime-resolved public actions retain authored `uses` and literal `with`
-values instead of action locks and programs. The runtime resolves and
-materializes the sources before workflow steps and lowers their metadata with
-the same program code as the compiler. It checks discovered authority for each
-invocation against the existing envelope, even when invocations share a source.
-The prepared locks and programs exist only in memory. The v2 reader selects
-native overrides from the authorized source, not from extra plan metadata.
-That decision does not give public actions access to checkout credentials or
-the cache service.
+values. The importer pins sources in the digest-bound plan. Before workflow
+steps, the runtime materializes those pins and lowers their metadata with the
+same program code as the compiler. It checks discovered authority for each
+invocation against the existing envelope, even when invocations share a pin.
+The runtime selects native overrides from the pinned source. Prepared locks
+and programs exist only in memory and cannot broaden job authority.
 See the [source contract](compatibility-contract.md#runtime-resolved-public-actions).
 
 ### Composite tokens
@@ -351,7 +349,7 @@ The rebuild delivered:
   and event-dependent authority effects
 
 Production code has no legacy expression or metadata-reconstruction fallback.
-Runtime metadata lowering requires the explicit plan mode above.
+Runtime metadata lowering requires the embedded source pins above.
 Test-only entry points remain comparison oracles and fixture adapters.
 
 ## Further design work

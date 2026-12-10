@@ -25,9 +25,7 @@ import (
 
 const Schema = "https://buildkite.com/schemas/buildkite-gha/job-plan-v2.schema.json"
 
-const RuntimePublicActionsV1 = "runtime-public-v1"
-const RuntimePublicActionsV2 = "runtime-public-v2"
-const MaxRuntimePublicActionSelectors = 32
+const maxRuntimePublicActionSources = 32
 
 const MaxNeedProducers = 1024
 const MaxNeedOutputs = 64
@@ -425,9 +423,9 @@ type Job struct {
 	DefaultWorkingDirectory string            `json:"-"`
 	Outputs                 map[string]string `json:"-"`
 	Actions                 []ActionLock      `json:"actions,omitempty"`
-	ActionResolution        string            `json:"action_resolution,omitempty"`
-	// RequiresMise is the compiler's action-runtime decision. The v2 source
-	// reader computes it after discovering which actions need JavaScript.
+	ActionSources           []ActionSource    `json:"action_sources,omitempty"`
+	// RequiresMise is the compiler's action-runtime decision. For embedded
+	// action sources the reader derives it after loading metadata.
 	RequiresMise       *bool                       `json:"requires_mise,omitempty"`
 	Container          *Container                  `json:"-"`
 	Services           map[string]ServiceContainer `json:"-"`
@@ -463,13 +461,17 @@ func Decode(source []byte) (Job, error) {
 		return Job{}, fmt.Errorf("decode job plan: %w", err)
 	}
 	var presence struct {
-		Program json.RawMessage `json:"program"`
+		Program       json.RawMessage `json:"program"`
+		ActionSources json.RawMessage `json:"action_sources"`
 	}
 	if err := json.Unmarshal(source, &presence); err != nil {
 		return Job{}, fmt.Errorf("decode job plan: %w", err)
 	}
 	if len(presence.Program) == 0 || string(presence.Program) == "null" {
 		return Job{}, fmt.Errorf("decode job plan: normalized execution program is required")
+	}
+	if string(presence.ActionSources) == "null" {
+		return Job{}, fmt.Errorf("decode job plan: action_sources must be an array when present")
 	}
 	if err := rejectAmbiguousProgramControls(presence.Program); err != nil {
 		return Job{}, fmt.Errorf("decode job plan: %w", err)
@@ -688,7 +690,7 @@ func (job Job) Validate() error {
 	if job.Runtime != nil && !digestPattern.MatchString(job.Runtime.DistributionDigest) {
 		return fmt.Errorf("job plan runtime distribution digest is required when runtime is present")
 	}
-	if job.RequiresMise != nil && !*job.RequiresMise && job.ActionResolution != RuntimePublicActionsV2 {
+	if !*job.RequiresMise && job.ActionSources == nil {
 		for _, step := range executionJob.Steps {
 			if step.Invocation != nil && step.Invocation.Lock == "" {
 				return fmt.Errorf("job plan requires_mise may be false only when every action has an immutable selector")
@@ -1038,10 +1040,7 @@ func (job Job) Validate() error {
 	if len(sourcedDependencies) != len(dependencies) {
 		return fmt.Errorf("job plan dependencies and prerequisite producers differ")
 	}
-	if job.ActionResolution != "" {
-		if job.ActionResolution != RuntimePublicActionsV1 && job.ActionResolution != RuntimePublicActionsV2 {
-			return fmt.Errorf("unsupported action resolution mode %q", job.ActionResolution)
-		}
+	if job.ActionSources != nil {
 		return job.validateRuntimePublicActions()
 	}
 	if len(job.Actions) != 0 || hasStepActions(executionJob.Steps) {
@@ -1671,9 +1670,6 @@ func validateActionLocks(job Job) error {
 				return fmt.Errorf("non-action step %q has an action selector", step.ID)
 			}
 			continue
-		}
-		if job.ActionResolution == RuntimePublicActionsV2 && step.Invocation != nil && step.Invocation.Lock == "" {
-			continue // Validated as a runtime-resolved selector before checking existing locks.
 		}
 		if step.Invocation == nil || step.Invocation.Lock == "" {
 			return fmt.Errorf("action step %q has no action selector", step.ID)
