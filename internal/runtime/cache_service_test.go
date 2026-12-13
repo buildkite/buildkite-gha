@@ -3,6 +3,7 @@ package runtime
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
@@ -263,7 +264,13 @@ func testCacheServiceLifecycleUsesFreshIsolatedCredentials(t *testing.T, using, 
 	}
 	t.Cleanup(cleanupTools)
 	cacheActionToolPath := toolEnv["PATH"]
+	var admittedZstdDigest string
 	if paths := filepath.SplitList(cacheActionToolPath); runtime.GOOS == "windows" && len(paths) == 4 {
+		data, err := os.ReadFile(filepath.Join(paths[2], "zstd.exe"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		admittedZstdDigest = fmt.Sprintf("%x", sha256.Sum256(data))
 		paths[2] = "<verified-zstd>"
 		cacheActionToolPath = strings.Join(paths, ";")
 	}
@@ -300,14 +307,14 @@ if (process.platform === "win32" && paths.length === 4) {
   if (!directory.match(/[/\\]buildkite-gha-cache-tools-[0-9]+$/)) throw new Error("unsafe extra tool directory");
   if (fs.readdirSync(directory).join() !== "zstd.exe") throw new Error("unexpected staged tools");
   const digest = createHash("sha256").update(fs.readFileSync(directory + "/zstd.exe")).digest("hex");
-  if (digest !== "8076aae03feac7c66b319579e82172eed168deed2a3f25e5e2d3c60f55e84111") throw new Error("untrusted staged zstd");
+  if (digest !== %q) throw new Error("untrusted staged zstd");
   fs.appendFileSync(process.env.LIFECYCLE_LOG + ".tools", directory + "\n");
   paths[2] = "<verified-zstd>";
 }
 if (paths.join(delimiter) !== %q) throw new Error("unsafe PATH: " + process.env.PATH);
 fs.appendFileSync(process.env.LIFECYCLE_LOG, "%s|" + process.env.ACTIONS_RUNTIME_TOKEN + "|" + process.env.ACTIONS_RESULTS_URL + "|" + process.env.ACTIONS_CACHE_SERVICE_V2 + "\n");
 console.log("credential=" + process.env.ACTIONS_RUNTIME_TOKEN);
-`, wantMode, cacheURLCompatibility, githubServerURLOverride, cacheActionToolPath, phase)
+`, wantMode, cacheURLCompatibility, githubServerURLOverride, admittedZstdDigest, cacheActionToolPath, phase)
 		writeFixtureFile(t, remote, phase+".js", program)
 	}
 	writeFixtureFile(t, remote, "ordinary/action.yml", "name: ordinary\nruns:\n  using: node24\n  pre: pre.js\n  main: main.js\n  post: post.js\n")

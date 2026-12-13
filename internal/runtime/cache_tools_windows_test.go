@@ -126,8 +126,8 @@ func TestWindowsCacheZstdStaging(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := fmt.Sprintf("%x", sha256.Sum256(data)); got != windowsCacheZstdDigest {
-		t.Fatalf("stock zstd digest = %s", got)
+	if got := fmt.Sprintf("%x", sha256.Sum256(data)); !slices.Contains(windowsCacheZstdDigests, got) {
+		t.Fatalf("stock zstd digest %s is not admitted; if it matches zstd.exe in an official facebook/zstd win64 release asset, add it to windowsCacheZstdDigests", got)
 	}
 	root := t.TempDir()
 	for _, name := range []string{"zstd.exe", "tar.exe", "sh.exe", "gzip.exe", "msvcrt.dll"} {
