@@ -6,14 +6,20 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"golang.org/x/sys/windows"
 )
 
-// zstd.exe from https://github.com/facebook/zstd/releases/download/v1.5.7/zstd-v1.5.7-win64.zip.
-// This build imports only Windows KERNEL32.dll and msvcrt.dll, not installation-local DLLs.
-const windowsCacheZstdDigest = "8076aae03feac7c66b319579e82172eed168deed2a3f25e5e2d3c60f55e84111"
+// SHA-256 digests of zstd.exe from official facebook/zstd zstd-v*-win64.zip
+// release assets. GitHub's Windows images install the latest release, so add
+// each new release after checking it imports only KERNEL32.dll and msvcrt.dll,
+// not installation-local DLLs. Keep older digests for agents on older images.
+var windowsCacheZstdDigests = []string{
+	"8076aae03feac7c66b319579e82172eed168deed2a3f25e5e2d3c60f55e84111", // v1.5.7
+	"9bcb7c177aeac2cac5855683281af2dad59485bb45a43bea1e7716684ae2b408", // v1.6.0
+}
 
 func isolateCacheToolEnvironment(env map[string]string) (func(), error) {
 	// The audited bundles derive tar paths from PROGRAMFILES and SYSTEMDRIVE.
@@ -64,7 +70,7 @@ func stageCacheZstd(candidate string) (string, error) {
 	}
 	defer func() { _ = file.Close() }()
 	data, err := io.ReadAll(io.LimitReader(file, 4<<20))
-	if err != nil || fmt.Sprintf("%x", sha256.Sum256(data)) != windowsCacheZstdDigest {
+	if err != nil || !slices.Contains(windowsCacheZstdDigests, fmt.Sprintf("%x", sha256.Sum256(data))) {
 		return "", nil
 	}
 	directory, err := os.MkdirTemp("", "buildkite-gha-cache-tools-")
