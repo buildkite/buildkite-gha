@@ -141,15 +141,19 @@ func runJobContext(ctx context.Context, args []string, stdout, stderr io.Writer,
 		}
 		defer func() { _ = os.RemoveAll(artifactRoot) }()
 	}
+	sourceOptions := []actionsource.Option{actionsource.WithUserAgentVersion(clientVersion)}
+	if job.ActionSources != nil {
+		sourceOptions = append(sourceOptions, actionsource.WithoutArchiveRedirects())
+	}
 	var actionMaterializer gharuntime.ActionMaterializer
-	if hasGitHubActionLocks(job.Actions) {
+	if job.ActionSources != nil || hasGitHubActionLocks(job.Actions) {
 		actionCache, err := os.MkdirTemp("", "buildkite-gha-actions-")
 		if err != nil {
 			_, _ = fmt.Fprintf(stderr, "buildkite-gha: run-job: create action cache: %v\n", err)
 			return 1
 		}
 		defer func() { _ = os.RemoveAll(actionCache) }()
-		store, err := actionsource.NewStoreContext(ctx, actionCache, nil, actionsource.WithUserAgentVersion(clientVersion))
+		store, err := actionsource.NewStoreContext(ctx, actionCache, nil, sourceOptions...)
 		if err != nil {
 			_, _ = fmt.Fprintf(stderr, "buildkite-gha: run-job: configure action cache: %v\n", err)
 			return 1
@@ -271,7 +275,7 @@ func runJobContext(ctx context.Context, args []string, stdout, stderr io.Writer,
 		return 1
 	}
 	var privateRuntime string
-	if job.NeedsMise() {
+	if job.NeedsMise() || job.ActionSources != nil {
 		runner.ResolveMise = func(ctx context.Context) (string, error) {
 			var err error
 			privateRuntime, err = os.MkdirTemp("", "buildkite-gha-runtime-")

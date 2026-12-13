@@ -63,10 +63,15 @@ func (r *jobRun) prepare(ctx context.Context) (final JobResult, runJobErr error)
 	if err := job.Validate(); err != nil {
 		return jobResult, err
 	}
-	executionJob := job.ExecutionJob()
 	if err := ValidateHost(job, goruntime.GOOS, goruntime.GOARCH); err != nil {
 		return JobResult{}, err
 	}
+	runtimePublicAction := job.ActionSources != nil
+	if runtimePublicAction {
+		// Action pins do not authorize cache access.
+		r.Cache = nil
+	}
+	executionJob := job.ExecutionJob()
 	runnerContext, err := canonicalRunnerContext(goruntime.GOOS, goruntime.GOARCH)
 	if err != nil {
 		return JobResult{}, err
@@ -95,29 +100,8 @@ func (r *jobRun) prepare(ctx context.Context) (final JobResult, runJobErr error)
 		return jobResult, nil
 	}
 	if job.HasCapability("provider-token-read") {
-		usesCheckout, err := validateJobCheckoutAdapters(job)
-		if err != nil {
-			return JobResult{}, fmt.Errorf("provider-token-read checkout preflight: %w", err)
-		}
-		if !usesCheckout {
-			return JobResult{}, fmt.Errorf("provider-token-read capability is restricted to the verified checkout adapter")
-		}
-		if r.RepositoryCredentials != nil {
-			credentials, err := resolveAgentRepositoryCredentialsBeforeWorkflow(r.RepositoryCredentials)
-			if err != nil {
-				return JobResult{}, err
-			}
-			r.RepositoryCredentials = credentials
-		}
-		git, err := resolveHostExecutableBeforeWorkflow(r.Git, "git", "native checkout Git")
-		if err != nil {
+		if err := r.prepareCheckout(job); err != nil {
 			return JobResult{}, err
-		}
-		r.Git = git
-		if gitLFS, lfsErr := resolveHostExecutableBeforeWorkflow(r.GitLFS, "git-lfs", "native checkout Git LFS"); lfsErr == nil {
-			r.GitLFS = gitLFS
-		} else {
-			r.GitLFS = ""
 		}
 	}
 	if job.HasCapability("provider-token-write") && r.WorkflowToken == nil {
@@ -238,6 +222,20 @@ func (r *jobRun) prepare(ctx context.Context) (final JobResult, runJobErr error)
 		runCtx, cancelJob = context.WithTimeoutCause(ctx, durationMinutes(job.TimeoutMinutes), errWorkflowDeadline)
 	}
 	defer cancelJob()
+	if runtimePublicAction {
+		prepared, err := r.prepareRuntimePublicActions(runCtx, job)
+		if err != nil {
+			return tolerateJobSetupFailure(runCtx, false, jobResult, fmt.Errorf("prepare runtime-resolved action: %w", err))
+		}
+		job = prepared
+		r.job = prepared
+		executionJob = prepared.ExecutionJob()
+	}
+	if runtimePublicAction && slices.ContainsFunc(job.Actions, usesCheckoutAdapter) {
+		if err := r.prepareCheckout(job); err != nil {
+			return tolerateJobSetupFailure(runCtx, false, jobResult, err)
+		}
+	}
 	if oidcTokenRequired {
 		// Post actions run on a bounded cleanup context after job cancellation.
 		// Keep their ID-token requests alive for the same lifecycle.
@@ -250,10 +248,25 @@ func (r *jobRun) prepare(ctx context.Context) (final JobResult, runJobErr error)
 		defer func() { runJobErr = errors.Join(runJobErr, r.idTokenService.Close(runCtx)) }()
 		defer cancelService()
 	}
-	if r.Mise == "" && r.ResolveMise != nil {
+	if r.Mise == "" && r.ResolveMise != nil && (!runtimePublicAction || job.NeedsMise()) {
 		r.Mise, err = r.ResolveMise(runCtx)
 		if err != nil {
 			return tolerateJobSetupFailure(runCtx, r.continueOnError, jobResult, err)
+		}
+	}
+	if runtimePublicAction {
+		requiredNode := map[int]bool{}
+		for _, action := range job.Program.Actions {
+			if major, ok := actionNodeMajor(metadata.Runtime(action.Runtime)); ok {
+				requiredNode[major] = true
+			}
+		}
+		for _, major := range []int{16, 24} {
+			if requiredNode[major] {
+				if _, err := r.discoverNode(runCtx, major, r.explicitNode(major)); err != nil {
+					return tolerateJobSetupFailure(runCtx, false, jobResult, fmt.Errorf("prepare runtime-resolved Node %d action: %w", major, err))
+				}
+			}
 		}
 	}
 
@@ -1600,6 +1613,9 @@ func canonicalRunnerContext(goos, goarch string) (map[string]string, error) {
 func ValidateHost(job plan.Job, goos, goarch string) error {
 	if _, err := canonicalRunnerContext(goos, goarch); err != nil {
 		return err
+	}
+	if job.ActionSources != nil && (goos != "linux" || goarch != "amd64") {
+		return errUnsupportedf("runtime public actions require Linux amd64")
 	}
 	if goos != "linux" {
 		platform := goos

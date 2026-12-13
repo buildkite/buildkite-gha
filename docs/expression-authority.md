@@ -289,8 +289,8 @@ The following boundaries are deliberate:
   expressions.
 - Source digest and entrypoint verification remain independent of normalized
   expression semantics.
-- The normalized program and its action graph remain covered by the job-plan
-  digest.
+- The normalized program and any compiler-lowered action graph remain covered
+  by the job-plan digest.
 - A matrix taken from a job output does not add an expression position.
   The deferred step turns the verified output into ordinary `matrix` values
   and runs the same compiler, so authority analysis, admission, and plan
@@ -300,6 +300,17 @@ The following boundaries are deliberate:
 This architecture does not broaden expression syntax, allow dynamic secret
 access, make private actions available, or weaken immutable source
 verification.
+
+### Runtime-resolved public actions
+
+Runtime-resolved public actions retain authored `uses` and literal `with`
+values. The importer pins sources in the digest-bound plan. Before workflow
+steps, the runtime materializes those pins and lowers their metadata with the
+same program code as the compiler. It checks discovered authority for each
+invocation against the existing envelope, even when invocations share a pin.
+The runtime selects native overrides from the pinned source. Prepared locks
+and programs exist only in memory and cannot broaden job authority.
+See the [source contract](compatibility-contract.md#runtime-resolved-public-actions).
 
 ### Composite tokens
 
@@ -338,6 +349,7 @@ The rebuild delivered:
   and event-dependent authority effects
 
 Production code has no legacy expression or metadata-reconstruction fallback.
+Runtime metadata lowering requires the embedded source pins above.
 Test-only entry points remain comparison oracles and fixture adapters.
 
 ## Further design work
