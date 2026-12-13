@@ -2,7 +2,6 @@
 """Release from checked main; the model supplies only a bump and prose."""
 
 import argparse
-import base64
 from contextlib import contextmanager
 import html
 import json
@@ -13,7 +12,6 @@ import subprocess
 import sys
 import tempfile
 import textwrap
-import time
 import urllib.error
 import urllib.request
 
@@ -94,38 +92,47 @@ def pages(path, token):
         page += 1
 
 
-def secret(name):
-    value = run("buildkite-agent", "secret", "get", name)
-    require(value, f"{name} is empty")
-    return value
+def exchange_token():
+    function_arn = os.environ["RELEASE_EXCHANGE_FUNCTION_ARN"]
+    region = re.match(r"arn:[^:]+:lambda:([^:]+):", function_arn)
+    require(region, "RELEASE_EXCHANGE_FUNCTION_ARN must be a Lambda ARN")
+    try:
+        oidc = run("buildkite-agent", "oidc", "request-token", "--audience", "exchange",
+                   "--claim", "organization_id", "--claim", "pipeline_id", stderr=subprocess.DEVNULL)
+    except subprocess.CalledProcessError as error:
+        raise RuntimeError(f"Exchange OIDC request failed (exit {error.returncode})") from None
+    require(oidc, "Exchange OIDC request returned no token")
+
+    # Keep credentials out of command arguments and logs, including on failure.
+    with tempfile.TemporaryDirectory() as directory:
+        payload = Path(directory) / "request.json"
+        response = Path(directory) / "response.json"
+        payload.write_text(json.dumps({"token": oidc, "github_organization": "buildkite"}))
+        try:
+            metadata = run("aws", "lambda", "invoke", "--function-name", function_arn,
+                           "--region", region[1], "--output", "json", "--no-cli-pager",
+                           "--payload", f"fileb://{payload}", str(response), stderr=subprocess.DEVNULL)
+        except subprocess.CalledProcessError as error:
+            raise RuntimeError(f"Exchange Lambda invocation failed (exit {error.returncode})") from None
+        try:
+            metadata = json.loads(metadata)
+            require(isinstance(metadata, dict) and metadata.get("StatusCode") == 200
+                    and "FunctionError" not in metadata, "Exchange Lambda did not complete successfully")
+            result = json.loads(response.read_bytes())
+        except ValueError:
+            raise RuntimeError("Exchange Lambda returned invalid JSON") from None
+    require(isinstance(result, dict) and "error" not in result, "Exchange rejected the token request")
+    token = result.get("token")
+    require(isinstance(token, str) and token.strip(), "Exchange did not return an installation token")
+    return token
 
 
 @contextmanager
 def github_token():
-    def encode(value):
-        return base64.urlsafe_b64encode(value).rstrip(b"=")
-
-    app_id = os.environ["RELEASE_APP_ID"]
-    installation_id = os.environ["RELEASE_APP_INSTALLATION_ID"]
-    require(app_id.isdecimal() and installation_id.isdecimal(), "invalid GitHub App configuration")
-    now = int(time.time())
-    message = encode(b'{"alg":"RS256","typ":"JWT"}') + b"." + encode(json.dumps(
-        {"iat": now - 60, "exp": now + 540, "iss": app_id}).encode())
-    with tempfile.TemporaryDirectory() as directory:
-        key = Path(directory) / "app.pem"
-        key.write_text(secret(os.environ["RELEASE_APP_PRIVATE_KEY_SECRET"]))
-        key.chmod(0o600)
-        signature = subprocess.check_output(
-            ["openssl", "dgst", "-sha256", "-sign", str(key)], input=message)
-    jwt = (message + b"." + encode(signature)).decode()
-    result = request(f"https://api.github.com/app/installations/{installation_id}/access_tokens", jwt,
-                     {"repositories": ["buildkite-gha"], "permissions": {
-                         "contents": "write", "pull_requests": "write"}})
-    token = result["token"]
+    token = exchange_token()
     try:
-        # Minted credentials are not automatically registered by Buildkite Secrets.
         subprocess.run(["buildkite-agent", "redactor", "add"], input=token, text=True,
-                       check=True, stdout=subprocess.DEVNULL)
+                       check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         yield token
     finally:
         request("https://api.github.com/installation/token", token, method="DELETE")
@@ -233,7 +240,7 @@ def main():
     parser.add_argument("--dry-run", action="store_true", help="propose only; do not tag, publish, or comment")
     args = parser.parse_args()
     os.chdir(Path(__file__).resolve().parent.parent)
-    for name in ("RELEASE_PIPELINE", "RELEASE_APP_ID", "RELEASE_APP_INSTALLATION_ID", "RELEASE_APP_PRIVATE_KEY_SECRET",
+    for name in ("RELEASE_PIPELINE", "RELEASE_EXCHANGE_FUNCTION_ARN",
                  "RELEASE_SLACK_CHANNEL", "RELEASE_MODEL"):
         require(os.environ.get(name), f"{name} is required")
     pipeline = f"{os.environ.get('BUILDKITE_ORGANIZATION_SLUG')}/{os.environ.get('BUILDKITE_PIPELINE_SLUG')}"
